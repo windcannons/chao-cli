@@ -1,8 +1,11 @@
 #!/usr/bin/env node
 /**
  * chao-cli 发布脚本
- * 每次自动 patch +1（1.0.60 → 1.0.61），带 git 安全检查和失败回滚
+ * 每次自动 patch +1（1.0.60 → 1.0.61），带 git 自动提交和失败回滚
  * 用法：npm run publish
+ *
+ * GitHub push 失败会自动降级：本地 commit 保留，继续走 npm publish，
+ * 最后打印手动 push 提示 —— 不会因为 GitHub 认证问题卡死发版。
  */
 
 import fs from 'fs';
@@ -25,9 +28,25 @@ function run(cmd, opts = {}) {
     } catch (err) {
         if (opts.allowError) return null;
         console.error(`  ✗ 命令失败: ${cmd}`);
-        console.error(`    ${err.stderr || err.message}`);
+        console.error(`    ${(err.stderr || err.message).trim()}`);
         process.exit(1);
     }
+}
+
+/** 尝试 push，失败只 warn 不退出 */
+function tryPush(tagOnly = false) {
+    const cmds = tagOnly ? ['git push --tags'] : ['git push', 'git push --tags'];
+    let allOk = true;
+    for (const cmd of cmds) {
+        const out = run(cmd, { allowError: true });
+        if (out === null) {
+            console.error(`    ⚠ ${cmd} 失败（通常是 GitHub 认证问题，不影响 npm publish）`);
+            allOk = false;
+        } else {
+            console.log(`    ✓ ${cmd}`);
+        }
+    }
+    return allOk;
 }
 
 function readPkg() { return JSON.parse(fs.readFileSync(PKG_PATH, 'utf8')); }
@@ -42,10 +61,9 @@ function bumpPatch(version) {
 
 console.log('\n🚀 chao-cli 发布\n');
 
-// ① 清理临时文件 + 提交所有改动
+// ① 清理临时文件 + 自动提交
 console.log('① 清理 & 提交...');
 
-// 自动清理常见临时目录/文件
 const CLEANUP = ['_gen_nuxt', 'package-lock.json', '_openapi_spec.json', '_openapi_spec_clean.json', '_test.mjs'];
 for (const item of CLEANUP) {
     const full = path.join(__dirname, item);
@@ -53,23 +71,20 @@ for (const item of CLEANUP) {
         if (fs.existsSync(full)) {
             if (fs.statSync(full).isDirectory()) fs.rmSync(full, { recursive: true, force: true });
             else fs.unlinkSync(full);
-            console.log(`  🧹 删除临时: ${item}`);
+            console.log(`  🧹 ${item}`);
         }
     } catch { /* ignore */ }
 }
 
-// 先读当前版本（commit message 要用）
 const pkg = readPkg();
-
 const dirty = run('git status --porcelain', { allowError: true });
 if (dirty) {
     console.log('  有未提交的改动，自动提交...');
     run('git add -A');
     run(`git commit -m "chore: 发布 v${pkg.version} 前自动提交"`);
-    run('git push');
-    console.log('  ✓ 已推送\n');
+    tryPush();
 } else {
-    console.log('  ✓ 工作区干净\n');
+    console.log('  ✓ 干净\n');
 }
 
 // ② 版本 +0.01
@@ -79,34 +94,48 @@ console.log(`② 版本 ${current} → ${next}\n`);
 
 pkg.version = next;
 writePkg(pkg);
-console.log('  ✓ package.json\n');
 
-// ③ commit + tag + push
+// ③ commit + tag
 console.log('③ git...');
 run('git add package.json');
 run(`git commit -m "chore: release v${next}"`);
 run(`git tag v${next}`);
-run('git push');
-run('git push --tags');
-console.log('  ✓ 已推送\n');
 
-// ④ npm publish
-console.log('④ npm publish...');
+// ④ npm publish（先 publish 确保版本可用，push 失败不阻塞）
+console.log('\n④ npm publish...');
+let publishOk = false;
 try {
     run('npm publish --access public');
-    console.log(`\n🎉 v${next} 发布成功！  https://www.npmjs.com/package/lchao-cli\n`);
+    publishOk = true;
 } catch (err) {
-    console.error('\n  ✗ npm publish 失败！');
-    console.error('    需要先登录：npm login');
+    console.error('  ✗ npm publish 失败！');
+    console.error('    需要先登录 npm：npm login');
     console.error('    或检查版本号是否已存在');
-    console.log('  ↩ 回滚中...');
+}
+
+// ⑤ push + 失败降级
+console.log('\n⑤ push 到 GitHub...');
+const pushOk = tryPush();
+
+if (publishOk && pushOk) {
+    console.log(`\n🎉 v${next} 发布成功！`);
+    console.log(`   npm:  https://www.npmjs.com/package/lchao-cli`);
+    console.log(`   git:  https://github.com/windcannons/chao-cli`);
+} else if (publishOk && !pushOk) {
+    console.log(`\n🎉 npm 发布成功（v${next}），但 GitHub push 失败`);
+    console.log(`   npm: https://www.npmjs.com/package/lchao-cli`);
+    console.log(`\n   💡 手动 push 修复 GitHub 认证后执行：`);
+    console.log(`      git push && git push --tags`);
+    console.log(`   💡 或切换到 SSH（推荐，免 token）：`);
+    console.log(`      git remote set-url origin git@github.com:windcannons/chao-cli.git`);
+} else {
+    console.error(`\n❌ 发布失败（npm publish 失败）`);
+    console.log('  回滚中...');
     run(`git tag -d v${next}`, { allowError: true });
-    run(`git push origin :refs/tags/v${next}`, { allowError: true });
     pkg.version = current;
     writePkg(pkg);
     run('git add package.json');
-    run(`git commit -m "chore: revert version to ${current}"`);
-    run('git push');
+    run(`git commit -m "chore: revert version to ${current}"`, { allowError: true });
     console.log('  ✓ 已回滚');
     process.exit(1);
 }
