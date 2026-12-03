@@ -104,40 +104,51 @@ run(`git tag v${next}`);
 // ④ npm publish（先 publish 确保版本可用，push 失败不阻塞）
 console.log('\n④ npm publish...');
 
-// 先检测是否已认证，已认证就不问 OTP
+// 先检测是否已认证
 let alreadyAuth = false;
-try {
-    alreadyAuth = !!run('npm whoami', { allowError: true });
-} catch { /* ignore */ }
+try { alreadyAuth = !!run('npm whoami', { allowError: true }); } catch { /* ignore */ }
+
+// 优先从环境变量读 token（避免落盘在 ~/.npmrc 可能 registry 不匹配）
+const envToken = process.env.NPM_TOKEN;
 
 let otp;
-if (!alreadyAuth) {
-    otp = process.env.NPM_OTP;
-    if (!otp) {
-        process.stdout.write('  2FA 验证码（6 位，直接回车跳过）：');
-        otp = await new Promise(resolve => {
-            process.stdin.once('data', d => resolve(d.toString().trim()));
-        });
-    }
+if (alreadyAuth && !envToken) {
+    // 已认证但没 token → 需要 OTP（账号开了 2FA）
+    process.stdout.write('  2FA 验证码（6 位，直接回车跳过）：');
+    otp = await new Promise(resolve => {
+        process.stdin.once('data', d => resolve(d.toString().trim()));
+    });
+    console.log('  ✓ 已登录 npm');
+} else if (envToken) {
+    console.log('  ✓ 使用环境变量 NPM_TOKEN');
 } else {
-    console.log('  ✓ 已登录 npm，跳过 2FA 输入');
+    console.log('  未登录也没 NPM_TOKEN，需要 OTP...');
+    process.stdout.write('  2FA 验证码（6 位）：');
+    otp = await new Promise(resolve => {
+        process.stdin.once('data', d => resolve(d.toString().trim()));
+    });
 }
 
-const publishArgs = otp
-    ? `npm publish --access public --otp ${otp}`
-    : `npm publish --access public`;
+// 拼装 publish 命令（token 通过 --token 内联传递，最稳）
+let publishCmd = 'npm publish --access public';
+if (envToken) publishCmd += ` --token ${envToken}`;
+if (otp) publishCmd += ` --otp ${otp}`;
 
 let publishOk = false;
 try {
-    run(publishArgs);
+    run(publishCmd);
     publishOk = true;
 } catch (err) {
     console.error('  ✗ npm publish 失败！');
-    if (String(err.stderr || '').includes('E403') || String(err.stderr || '').includes('Two-factor')) {
-        console.error('    ⚠ 是 2FA 验证失败，重新输一次验证码再跑');
+    const stderr = String(err.stderr || '');
+    if (stderr.includes('E403') || stderr.includes('Two-factor')) {
+        console.error('    ⚠ 2FA / token 权限问题');
+        console.error('    → 环境变量 NPM_TOKEN 方式：set NPM_TOKEN=你的token && npm run publish');
+        console.error('    → 或检查 token 是否勾了 publish 权限');
+    } else if (stderr.includes('E401') || stderr.includes('Unauthorized')) {
+        console.error('    ⚠ token 无效：npm login 重新登录');
     } else {
         console.error('    需要先登录 npm：npm login');
-        console.error('    或检查版本号是否已存在');
     }
 }
 
