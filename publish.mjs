@@ -96,6 +96,12 @@ writePkg(pkg);
 console.log('③ git...');
 run('git add package.json');
 run(`git commit -m "chore: release v${next}"`);
+
+// tag 存在先删再建（之前失败的脚本可能残留了）
+const tagExists = run(`git tag -l v${next}`, { allowError: true });
+if (tagExists) {
+    run(`git tag -d v${next}`);
+}
 run(`git tag v${next}`);
 
 // ④ npm publish（--ignore-scripts 避免触发 package.json 里的 publish hook）
