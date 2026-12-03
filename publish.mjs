@@ -103,14 +103,32 @@ run(`git tag v${next}`);
 
 // ④ npm publish（先 publish 确保版本可用，push 失败不阻塞）
 console.log('\n④ npm publish...');
+
+// 2FA OTP 输入（如果没开 2FA 也能跑，--otp 对没 2FA 的账号无效）
+let otp = process.env.NPM_OTP;
+if (!otp) {
+    process.stdout.write('  2FA 验证码（6 位，手机上的那个，直接回车跳过）：');
+    otp = await new Promise(resolve => {
+        process.stdin.once('data', d => resolve(d.toString().trim()));
+    });
+}
+
+const publishArgs = otp
+    ? `npm publish --access public --otp ${otp}`
+    : `npm publish --access public`;
+
 let publishOk = false;
 try {
-    run('npm publish --access public');
+    run(publishArgs);
     publishOk = true;
 } catch (err) {
     console.error('  ✗ npm publish 失败！');
-    console.error('    需要先登录 npm：npm login');
-    console.error('    或检查版本号是否已存在');
+    if (String(err.stderr || '').includes('E403') || String(err.stderr || '').includes('Two-factor')) {
+        console.error('    ⚠ 是 2FA 验证失败，重新输一次验证码再跑');
+    } else {
+        console.error('    需要先登录 npm：npm login');
+        console.error('    或检查版本号是否已存在');
+    }
 }
 
 // ⑤ push + 失败降级
