@@ -104,13 +104,23 @@ run(`git tag v${next}`);
 // ④ npm publish（先 publish 确保版本可用，push 失败不阻塞）
 console.log('\n④ npm publish...');
 
-// 2FA OTP 输入（如果没开 2FA 也能跑，--otp 对没 2FA 的账号无效）
-let otp = process.env.NPM_OTP;
-if (!otp) {
-    process.stdout.write('  2FA 验证码（6 位，手机上的那个，直接回车跳过）：');
-    otp = await new Promise(resolve => {
-        process.stdin.once('data', d => resolve(d.toString().trim()));
-    });
+// 先检测是否已认证，已认证就不问 OTP
+let alreadyAuth = false;
+try {
+    alreadyAuth = !!run('npm whoami', { allowError: true });
+} catch { /* ignore */ }
+
+let otp;
+if (!alreadyAuth) {
+    otp = process.env.NPM_OTP;
+    if (!otp) {
+        process.stdout.write('  2FA 验证码（6 位，直接回车跳过）：');
+        otp = await new Promise(resolve => {
+            process.stdin.once('data', d => resolve(d.toString().trim()));
+        });
+    }
+} else {
+    console.log('  ✓ 已登录 npm，跳过 2FA 输入');
 }
 
 const publishArgs = otp
