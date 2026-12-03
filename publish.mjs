@@ -1,12 +1,11 @@
 #!/usr/bin/env node
 /**
  * chao-cli 发布脚本
- * 每次自动 patch +1（1.0.64 → 1.0.65），带 git 自动提交和失败回滚
- * 用法：npm run publish
+ * 每次自动 patch +1（1.0.60 → 1.0.61），带 git 自动提交和失败回滚
+ * 用法：npm run release
  *
- * 2FA 方式：
- *   - 脚本会在 publish 前问你要 OTP（手机 Authenticator App 上的 6 位数字）
- *   - 或提前设环境变量：set NPM_OTP=123456 && npm run publish
+ * 认证：.npmrc 里配置 bypass2FA 的 Granular Access Token，publish 无需 OTP
+ *   //registry.npmjs.org/:_authToken=npm_xxxxxxxxxxxxxxxxxx
  */
 
 import fs from 'fs';
@@ -76,7 +75,8 @@ for (const item of CLEANUP) {
 }
 
 const pkg = readPkg();
-if (run('git status --porcelain', { allowError: true })) {
+const dirty = run('git status --porcelain', { allowError: true });
+if (dirty) {
     console.log('  有未提交的改动，自动提交...');
     run('git add -A');
     run(`git commit -m "chore: 发布 v${pkg.version} 前自动提交"`);
@@ -98,32 +98,20 @@ run('git add package.json');
 run(`git commit -m "chore: release v${next}"`);
 run(`git tag v${next}`);
 
-// ④ npm publish（脚本会问 OTP）
+// ④ npm publish（--ignore-scripts 避免触发 package.json 里的 publish hook）
 console.log('\n④ npm publish...');
-
-let otp = process.env.NPM_OTP;
-if (!otp) {
-    process.stdout.write('  2FA 验证码（手机 Authenticator App 上的 6 位数字）：');
-    otp = await new Promise(resolve => {
-        process.stdin.once('data', d => resolve(d.toString().trim()));
-    });
-} else {
-    console.log('  ✓ 使用环境变量 NPM_OTP');
-}
-
-let publishCmd = 'npm publish --access public';
-if (otp) publishCmd += ` --otp ${otp}`;
 
 let publishOk = false;
 try {
-    run(publishCmd);
+    run('npm publish --access public --ignore-scripts');
     publishOk = true;
 } catch (err) {
     const stderr = String(err.stderr || err.message);
     if (stderr.includes('E403')) {
-        console.error('\n  ✗ OTP 可能输错了（6 位，App 上每 30 秒跳一次），再跑一次');
+        console.error('\n  ✗ npm 认证失败：检查 .npmrc 里的 token 是否有效（需要 bypass2FA + publish 权限）');
+        console.error('    生成 token：https://www.npmjs.com/settings/lchao/tokens');
     } else if (stderr.includes('E401') || stderr.includes('Unauthorized')) {
-        console.error('\n  ✗ 先登录 npm：npm login');
+        console.error('\n  ✗ token 无效：npm login 重新登录');
     } else {
         console.error('\n  ✗ npm publish 失败');
         console.error(stderr);
