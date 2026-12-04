@@ -111,19 +111,33 @@ run(`git tag v${next}`);
 // ④ npm publish（--ignore-scripts 避免触发 package.json 里的 publish hook）
 console.log('\n④ npm publish...');
 
+// 发布成功不代表真的到公开 registry：直接查 registry（绕过 npm 本地缓存 + 重试）
+async function isOnRegistry(name, version) {
+    const url = `https://registry.npmjs.org/${encodeURIComponent(name)}/${version}`;
+    for (let i = 0; i < 4; i++) {
+        try {
+            const res = await fetch(url, { headers: { 'cache-control': 'no-cache' } });
+            if (res.status === 200) return true;
+        } catch { /* 网络抖动，重试 */ }
+        await new Promise((r) => setTimeout(r, 2000));
+    }
+    return false;
+}
+
 const pub = run('npm publish --access public --ignore-scripts', { raw: true });
 let publishOk = pub.ok;
 let staged = false;
 
-// 命令返回成功不代表真的发到公开 registry：npm 新策略下可能只进了暂存区
 if (publishOk) {
-    const live = run(`npm view ${pkg.name}@${next} version`, { allowError: true });
-    if (!live || !live.includes(next)) {
-        publishOk = false;
+    console.log('  › 校验 registry...');
+    publishOk = await isOnRegistry(pkg.name, next);
+    if (!publishOk) {
         staged = true;
         console.error('\n  ✗ 版本没出现在公开 registry —— 只进入了暂存区（staged）');
         console.error('    解决：npm 网站 → 该包页面 → Staged versions → Approve（需 2FA）');
         console.error('    或：账号 2FA 改为 Authorization only 后，用新版本号重新发布');
+    } else {
+        console.log(`  ✓ registry 已可查：${next}`);
     }
 }
 
