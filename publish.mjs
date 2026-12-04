@@ -133,9 +133,7 @@ if (publishOk) {
     publishOk = await isOnRegistry(pkg.name, next);
     if (!publishOk) {
         staged = true;
-        console.error('\n  ✗ 版本没出现在公开 registry —— 只进入了暂存区（staged）');
-        console.error('    解决：npm 网站 → 该包页面 → Staged versions → Approve（需 2FA）');
-        console.error('    或：账号 2FA 改为 Authorization only 后，用新版本号重新发布');
+        console.log(`  ⏳ 已进入 npm 暂存区：${next}（等待审批）`);
     } else {
         console.log(`  ✓ registry 已可查：${next}`);
     }
@@ -169,7 +167,13 @@ if (!publishOk && !staged) {
 console.log('\n⑤ push 到 GitHub...');
 const pushOk = tryPush();
 
-if (publishOk && pushOk) {
+if (staged) {
+    // 暂存发布不是失败：版本已上传，只差在 npm 网站点一次 Approve
+    console.log(`\n⏳ v${next} 已提交到 npm 暂存区，等待审批`);
+    console.log(`   审批：https://www.npmjs.com/package/${pkg.name} → Staged versions → Approve`);
+    console.log(`   审批通过后即为正式版本，本地版本号保持 ${next}`);
+    if (!pushOk) console.log('   另：GitHub tag 未推送，稍后执行 git push --tags');
+} else if (publishOk && pushOk) {
     console.log(`\n🎉 v${next} 发布成功！`);
     console.log(`   npm:  https://www.npmjs.com/package/lchao-cli`);
 } else if (publishOk && !pushOk) {
