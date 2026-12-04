@@ -75,6 +75,8 @@ function detectProjectType(currentDir) {
             importRequest: "import { http } from '~/api/request'",
             requestVar: 'http', useSecondArgForGet: true, useSecondArgForPost: true,
             pathAlias: '~/', exportStyle: 'named', emitGeneric: true,
+            // 模板的 api/request.ts 会自动解包 { code, message, data }，生成的泛型直接用 data 内层类型
+            unwrapResponse: true,
         };
     }
     if (has('@dcloudio/uni-app') || has('uni-ajax') || fs.existsSync(path.join(currentDir, 'src', 'manifest.json'))) {
@@ -399,9 +401,11 @@ function generateApiFiles(apiData, currentDir, projectType, isTsSyntax, apiUrl) 
         const endpointRefs = new Set();
         const fileInlineResponses = [];
         const fileParams = [];
+        let fileUsesApiResponse = false;
 
         for (const ep of endpoints) {
             const result = buildEndpointCode(ep, { projectType, resolver, isTsSyntax });
+            if (result.usesApiResponseWrap) fileUsesApiResponse = true;
 
             // 函数名去重（加 method 后缀）
             let funcCode = result.funcCode;
@@ -460,9 +464,9 @@ function generateApiFiles(apiData, currentDir, projectType, isTsSyntax, apiUrl) 
 
         // 收集 types import 的名字
         let typesImport = '';
-        if (isTsSyntax && (endpointRefs.size > 0 || fileInlineResponses.length > 0 || fileParams.length > 0)) {
+        if (isTsSyntax && (fileUsesApiResponse || endpointRefs.size > 0 || fileInlineResponses.length > 0 || fileParams.length > 0)) {
             const usedTopLevel = [...endpointRefs].map(r => resolver.toTsTypeName(r));
-            const allUsed = [...new Set(['ApiResponse', ...usedTopLevel])];
+            const allUsed = [...new Set([...(fileUsesApiResponse ? ['ApiResponse'] : []), ...usedTopLevel])];
             typesImport = `import type { ${allUsed.join(', ')} } from '${typesRel}'`;
         }
 
@@ -664,7 +668,8 @@ function buildEndpointCode({ apiPath, method, item }, opts) {
         let schemaForType = responseSchema;
         if (resolver.isApiResponseWrap(responseSchema)) {
             schemaForType = resolver.unwrapApiResponse(responseSchema) || responseSchema;
-            usesApiResponseWrap = true;
+            // 请求层已自动解包时，泛型直接取 data 内层类型，不再包 ApiResponse<T>
+            usesApiResponseWrap = !projectType.unwrapResponse;
         }
 
         if (schemaForType.$ref) {
@@ -765,7 +770,7 @@ export const ${funcName} = (${paramsStr}) => ${requestVar}.${methodUpper}<${resp
 export const ${funcName} = (${paramsStr}) => ${requestVar}.${methodUpper}(${callArgs})`;
     }
 
-    return { funcCode, paramsInterface, responseInterface, responseRefs };
+    return { funcCode, paramsInterface, responseInterface, responseRefs, usesApiResponseWrap };
 }
 
 /* ============================================================
