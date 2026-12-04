@@ -1,6 +1,6 @@
 {
   "name": "lchao-cli",
-  "version": "1.0.63",
+  "version": "1.0.60",
   "description": "chao的脚手架",
   "main": "index.js",
   "type": "module",

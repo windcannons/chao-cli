@@ -18,17 +18,21 @@ const PKG_PATH = path.join(__dirname, 'package.json');
 function run(cmd, opts = {}) {
     console.log(`  › ${cmd}`);
     try {
-        return execSync(cmd, {
+        const out = execSync(cmd, {
             cwd: __dirname,
             stdio: 'pipe',
             encoding: 'utf8',
             shell: true,
             ...opts,
         }).trim();
+        return opts.raw ? { ok: true, out, err: '' } : out;
     } catch (err) {
+        const stderr = String(err.stderr || err.message).trim();
+        // raw: 返回结果对象，由调用方自己判断（用于需要回滚的场景）
+        if (opts.raw) return { ok: false, out: '', err: stderr };
         if (opts.allowError) return null;
         console.error(`  ✗ 命令失败: ${cmd}`);
-        console.error(`    ${(err.stderr || err.message).trim()}`);
+        console.error(`    ${stderr}`);
         process.exit(1);
     }
 }
@@ -107,20 +111,22 @@ run(`git tag v${next}`);
 // ④ npm publish（--ignore-scripts 避免触发 package.json 里的 publish hook）
 console.log('\n④ npm publish...');
 
-let publishOk = false;
-try {
-    run('npm publish --access public --ignore-scripts');
-    publishOk = true;
-} catch (err) {
-    const stderr = String(err.stderr || err.message);
-    if (stderr.includes('E403')) {
-        console.error('\n  ✗ npm 认证失败：检查 .npmrc 里的 token 是否有效（需要 bypass2FA + publish 权限）');
+const pub = run('npm publish --access public --ignore-scripts', { raw: true });
+const publishOk = pub.ok;
+if (!publishOk) {
+    if (pub.err.includes('EOTP')) {
+        console.error('\n  ✗ 需要 2FA 验证码（EOTP）');
+        console.error('    原因：.npmrc 里的 token 没有开启 "Bypass 2FA"，且账号 2FA 为 auth-and-writes');
+        console.error('    解决：npm 网站 → Access Tokens → 新建 Granular Token，勾选 Bypass 2FA + Packages 读写');
+        console.error('    或：npm 网站 → 2FA 设置 → 改为 Authorization only');
+    } else if (pub.err.includes('E403')) {
+        console.error('\n  ✗ npm 认证失败：token 无效或无发布权限');
         console.error('    生成 token：https://www.npmjs.com/settings/lchao/tokens');
-    } else if (stderr.includes('E401') || stderr.includes('Unauthorized')) {
+    } else if (pub.err.includes('E401')) {
         console.error('\n  ✗ token 无效：npm login 重新登录');
     } else {
         console.error('\n  ✗ npm publish 失败');
-        console.error(stderr);
+        console.error(pub.err);
     }
 }
 
