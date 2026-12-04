@@ -25,12 +25,14 @@ lchao create
 **指令：**
 
 ```bash
-lchao clear
+lchao clean [--locks]
 ```
 
-**描述：** 删除当前目录下的 `node_modules` 文件夹和 `package-lock.json` 文件。
+**描述：** 删除当前目录下的 `node_modules`、构建产物和缓存目录。默认保留 lockfile，加 `--locks` 才会一并删除 `package-lock.json`、`pnpm-lock.yaml` 等。
 
-使用示例：执行此命令后，会清理掉当前项目中的依赖缓存，为重新安装依赖提供干净的环境。
+执行后会先列出将被删除的内容并要求确认。
+
+**别名：** `lchao clear`
 
 ---
 
@@ -41,12 +43,14 @@ lchao clear
 **指令：**
 
 ```bash
-lchao set-npm
+lchao registry
 ```
 
 **描述：** 交互式切换 npm 镜像源。
 
 执行此命令后，你将被引导选择要使用的 npm 镜像源，例如 `淘宝镜像` 或 `官方源`。
+
+**别名：** `lchao set-npm`
 
 ---
 
@@ -57,12 +61,14 @@ lchao set-npm
 **指令：**
 
 ```bash
-lchao bind-git
+lchao git-init [url]
 ```
 
-**描述：** 绑定线上仓库地址到当前项目，并处理文件冲突。
+**描述：** 绑定线上仓库地址到当前项目，自动补全 `.gitignore`（含 `.env`），并提交、推送到远程仓库。
 
 执行此命令后，你可以选择绑定远程 Git 仓库地址，方便后续的代码推送。
+
+**别名：** `lchao bind-git`
 
 ---
 
@@ -73,12 +79,14 @@ lchao bind-git
 **指令：**
 
 ```bash
-lchao create-api
+lchao gen-api
 ```
 
 **描述：** 生成 API 请求结构和 TypeScript 接口文件。
 
-执行此命令后，会根据项目需求生成一个基础的 API 请求文件和相应的 TypeScript 接口，便于开发时的类型检查和代码提示。
+执行此命令后，会根据项目需求生成一个基础的 API 请求文件和相应的 TypeScript 接口，便于开发时的类型检查和代码提示。重复执行时只会清理上一次自动生成的文件，手写文件不会被删除。
+
+**别名：** `lchao create-api`
 
 ---
 
@@ -89,23 +97,31 @@ lchao create-api
 **指令：**
 
 ```bash
-lchao ls
+lchao --help
 ```
 
-**描述：** 显示当前支持的指令列表。
-
-执行此命令后，会输出当前支持的所有指令，帮助用户了解可用的操作。
+**描述：** 显示当前支持的所有指令及其描述；`lchao <command> --help` 查看单个指令的详细用法。
 
 **输出示例：**
 
 ```bash
-指令列表:
-  lchao create - 从线上仓库生成项目到当前目录（不包含 .git）
-  lchao clear  - 删除当前目录下的 node_modules 和 package-lock.json
-  lchao set-npm  - 交互式切换 npm 镜像源
-  lchao bind-git - 绑定线上仓库地址到当前项目
-  lchao create-api - 生成 API 请求结构和 TS 接口
-  lchao ls     - 显示当前支持的指令列表
+Usage: lchao [options] [command]
+
+Options:
+  -V, --version    output the version number
+  -h, --help       display help for command
+
+Commands:
+  create [name]       从线上仓库生成项目到当前目录或指定目录（不包含 .git）
+  clean|clear         清理依赖、构建产物和缓存（lockfile 需 --locks 才会删除）
+  registry|set-npm    交互式切换 npm 镜像源
+  git-init|bind-git   绑定线上仓库地址，并把本地项目提交、推送上去
+  gen-api|create-api  生成 API 请求结构和 TS 接口
+  free-port|port      查看并释放被占用的端口
+  tree                在项目根目录生成目录结构 Markdown 文档
+  zip [name]          打包当前项目为 zip，排除依赖、构建产物和 .env
+  check               检查 console.log、debugger、TODO、FIXME
+  help [command]      display help for command
 ```
 
 ---
@@ -125,16 +141,16 @@ lchao ls
    使用 `lchao create` 命令生成新项目。
 
 3. **清理缓存**  
-   使用 `lchao clear` 清理项目中的 `node_modules` 和 `package-lock.json`。
+   使用 `lchao clean` 清理项目中的 `node_modules` 和构建产物；需要连 lockfile 一起删除时加 `--locks`。
 
 4. **切换镜像源**  
-   使用 `lchao set-npm` 命令交互式选择需要使用的 npm 镜像源。
+   使用 `lchao registry` 命令交互式选择需要使用的 npm 镜像源。
 
 5. **绑定 Git 仓库**  
-   使用 `lchao bind-git` 将 Git 仓库与项目绑定。
+   使用 `lchao git-init` 将 Git 仓库与项目绑定。
 
 6. **生成 API 请求文件**  
-   使用 `lchao create-api` 生成 API 请求结构和接口文件。
+   使用 `lchao gen-api` 生成 API 请求结构和接口文件。
 
 ---
 

@@ -10,10 +10,41 @@
 
 import fs from 'fs';
 import path from 'path';
+import readline from 'readline/promises';
 import { execSync } from 'child_process';
 
 const __dirname = path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Z]:)/, '$1'));
 const PKG_PATH = path.join(__dirname, 'package.json');
+
+// 交互式提问；非 TTY（CI / 管道）直接跳过，返回空串
+async function ask(question) {
+    if (!process.stdin.isTTY) return '';
+    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+    try {
+        return (await rl.question(question)).trim();
+    } finally {
+        rl.close();
+    }
+}
+
+// 通过 stdin 传多行文本，避免 commit / tag message 的引号转义问题
+function runInput(cmd, input) {
+    console.log(`  › ${cmd}`);
+    try {
+        execSync(cmd, {
+            cwd: __dirname,
+            input,
+            encoding: 'utf8',
+            stdio: ['pipe', 'pipe', 'pipe'],
+        });
+        return true;
+    } catch (err) {
+        const stderr = String(err.stderr || err.message).trim();
+        console.error(`  ✗ 命令失败: ${cmd}`);
+        console.error(`    ${stderr}`);
+        process.exit(1);
+    }
+}
 
 function run(cmd, opts = {}) {
     console.log(`  › ${cmd}`);
@@ -64,6 +95,9 @@ function bumpPatch(v) {
 
 console.log('\n🚀 chao-cli 发布\n');
 
+// ⓪ 本次更新说明（用于 commit message 和 tag 注释）
+const note = await ask('📝 本次更新内容（回车跳过）：');
+
 // ① 清理临时文件 + 自动提交
 console.log('① 清理 & 提交...');
 const CLEANUP = ['_gen_nuxt', 'package-lock.json', '_openapi_spec.json', '_openapi_spec_clean.json', '_test.mjs'];
@@ -99,14 +133,15 @@ writePkg(pkg);
 // ③ commit + tag
 console.log('③ git...');
 run('git add package.json');
-run(`git commit -m "chore: release v${next}"`);
+const commitMsg = note ? `chore: release v${next}\n\n${note}` : `chore: release v${next}`;
+runInput('git commit -F -', commitMsg);
 
 // tag 存在先删再建（之前失败的脚本可能残留了）
 const tagExists = run(`git tag -l v${next}`, { allowError: true });
 if (tagExists) {
     run(`git tag -d v${next}`);
 }
-run(`git tag v${next}`);
+runInput(`git tag -a v${next} -F -`, note ? `v${next}\n\n${note}` : `v${next}`);
 
 // ④ npm publish（--ignore-scripts 避免触发 package.json 里的 publish hook）
 console.log('\n④ npm publish...');

@@ -4,6 +4,9 @@ import path from 'path';
 import ora from 'ora';
 import axios from 'axios';
 
+// 自动生成文件的标记，清理旧文件时只删除带此标记的文件
+const GENERATED_MARKER = '自动生成于 lchao';
+
 export default async function createApi() {
     const currentDir = process.cwd();
     const createApiDir = path.join(currentDir, 'createApi');
@@ -34,6 +37,7 @@ export default async function createApi() {
         const apiData = response.data;
         if (!apiData) {
             spinner.fail('requestUrl 地址错误');
+            process.exitCode = 1;
             return;
         }
 
@@ -41,6 +45,7 @@ export default async function createApi() {
         spinner.succeed(`API 请求文件夹已生成 → ${projectType.apiDir}`);
     } catch (err) {
         spinner.fail('生成 API 请求文件夹失败');
+        process.exitCode = 1;
         console.error('错误详情:', err.message);
         if (err.stack) console.error(err.stack);
         if (err.message.includes('请求地址为空')) {
@@ -464,7 +469,7 @@ function generateApiFiles(apiData, currentDir, projectType, isTsSyntax, apiUrl) 
         // 组装文件：所有 import 顶置 → 文件头注释 → Params/Res interface → 函数体
         const fileComment = `/**
  * ${layout.chinese || layout.file}
- * 自动生成于 lchao create-api  |  ${new Date().toISOString().slice(0, 19).replace('T', ' ')}
+ * ${GENERATED_MARKER} gen-api  |  ${new Date().toISOString().slice(0, 19).replace('T', ' ')}
  */`;
 
         let fileContent = '';
@@ -520,7 +525,7 @@ export interface ApiResponse<T = unknown> {
 
         const typesContent = `/**
  * 全局共享类型定义
- * 自动生成于 lchao create-api  |  ${new Date().toISOString().slice(0, 19).replace('T', ' ')}
+ * ${GENERATED_MARKER} gen-api  |  ${new Date().toISOString().slice(0, 19).replace('T', ' ')}
  * 此文件可以手动修改，下次生成不会覆盖非顶层 schema 的 import
  */
 
@@ -553,49 +558,46 @@ export * from './types'`;
     cleanupOldFiles(apiDir, generatedFilePaths);
 }
 
-/** 清理 apiDir 下不再生成的旧文件，但保留 request.ts / request.js / .d.ts / index.ts（barrel 本身刚写了，下次也保留） */
+/** 判断文件是否为 lchao 自动生成：只读取文件开头，检查生成标记 */
+function isGeneratedFile(filePath) {
+    let fd;
+    try {
+        fd = fs.openSync(filePath, 'r');
+        const buf = Buffer.alloc(2048);
+        const bytes = fs.readSync(fd, buf, 0, buf.length, 0);
+        return buf.toString('utf8', 0, bytes).includes(GENERATED_MARKER);
+    } catch {
+        return false;
+    } finally {
+        if (fd !== undefined) fs.closeSync(fd);
+    }
+}
+
+/** 清理 apiDir 下不再生成的旧文件，只删除带生成标记的文件，用户手写的文件不受影响 */
 function cleanupOldFiles(apiDir, keepPaths) {
     if (!fs.existsSync(apiDir)) return;
 
     function walk(dir) {
-        const entries = fs.readdirSync(dir, { withFileTypes: true });
-        for (const e of entries) {
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
             const full = path.join(dir, e.name);
             if (e.isDirectory()) {
-                // 子目录：递归后如果空了就删掉
-                const before = fs.readdirSync(dir).length;
                 walk(full);
-                const after = fs.readdirSync(dir).length;
-                if (after === 0) {
-                    try { fs.rmSync(dir, { recursive: false, force: false }); } catch { /* ignore */ }
-                }
-            } else {
-                const ext = path.extname(e.name).toLowerCase();
-                // 只动自动生成的文件
-                if (!['.ts', '.js'].includes(ext)) continue;
-                // 保留 request 文件（用户自己写的）
-                if (/^request\.(ts|js)$/.test(e.name)) continue;
-                // 保留 barrel（每次生成都会重写，keepPaths 里已经包含，这里不删）
-                if (keepPaths.has(full)) continue;
-                // 删掉
-                try { fs.unlinkSync(full); } catch { /* ignore */ }
+                // 子目录清理后如果空了就删掉
+                try {
+                    if (fs.readdirSync(full).length === 0) fs.rmdirSync(full);
+                } catch { /* ignore */ }
+                continue;
             }
+            if (!['.ts', '.js'].includes(path.extname(e.name).toLowerCase())) continue;
+            // 本次生成的文件保留
+            if (keepPaths.has(full)) continue;
+            // 用户手写的文件没有生成标记，不删除
+            if (!isGeneratedFile(full)) continue;
+            try { fs.unlinkSync(full); } catch { /* ignore */ }
         }
     }
 
-    // 从 apiDir 往下清理
-    const topEntries = fs.readdirSync(apiDir, { withFileTypes: true });
-    for (const e of topEntries) {
-        const full = path.join(apiDir, e.name);
-        if (e.isDirectory()) {
-            walk(full);
-            // 子目录如果现在空了（除了 request / barrel 刚写的），也删掉
-            try {
-                const remaining = fs.readdirSync(full);
-                if (remaining.length === 0) fs.rmSync(full);
-            } catch { /* ignore */ }
-        }
-    }
+    walk(apiDir);
 }
 
 /* ============================================================
