@@ -112,8 +112,22 @@ run(`git tag v${next}`);
 console.log('\n④ npm publish...');
 
 const pub = run('npm publish --access public --ignore-scripts', { raw: true });
-const publishOk = pub.ok;
-if (!publishOk) {
+let publishOk = pub.ok;
+let staged = false;
+
+// 命令返回成功不代表真的发到公开 registry：npm 新策略下可能只进了暂存区
+if (publishOk) {
+    const live = run(`npm view ${pkg.name}@${next} version`, { allowError: true });
+    if (!live || !live.includes(next)) {
+        publishOk = false;
+        staged = true;
+        console.error('\n  ✗ 版本没出现在公开 registry —— 只进入了暂存区（staged）');
+        console.error('    解决：npm 网站 → 该包页面 → Staged versions → Approve（需 2FA）');
+        console.error('    或：账号 2FA 改为 Authorization only 后，用新版本号重新发布');
+    }
+}
+
+if (!publishOk && !staged) {
     if (pub.err.includes('EOTP')) {
         console.error('\n  ✗ 需要 2FA 验证码（EOTP）');
         console.error('    原因：.npmrc 里的 token 没有开启 "Bypass 2FA"，且账号 2FA 为 auth-and-writes');
@@ -123,6 +137,9 @@ if (!publishOk) {
         console.error('    原因：带 Bypass 2FA 的 Granular Token 被 npm 限制为分阶段发布');
         console.error('    解决：npm 网站 → 2FA 设置 → 改为 Authorization only，');
         console.error('         再新建一个不带 Bypass 2FA 的 Granular Token（Packages 读写）');
+    } else if (pub.err.includes('E409')) {
+        console.error('\n  ✗ 该版本号已存在于暂存区（E409）');
+        console.error('    解决：先审批或删除暂存版本，或改用新版本号发布');
     } else if (pub.err.includes('E403')) {
         console.error('\n  ✗ npm 认证失败：token 无效或无发布权限');
         console.error('    生成 token：https://www.npmjs.com/settings/lchao/tokens');
