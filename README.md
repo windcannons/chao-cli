@@ -8,7 +8,7 @@
 
 ```bash
 npm install -g lchao-cli
-lchao -V
+lchao -v
 ```
 
 安装后命令为 `lchao`，运行 `lchao --help` 可查看全部指令。

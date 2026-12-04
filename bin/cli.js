@@ -18,7 +18,7 @@ const pkg = JSON.parse(
 program
     .name('lchao')
     .description(pkg.description || 'chao 的脚手架工具')
-    .version(pkg.version);
+    .version(pkg.version, '-v, --version');
 
 program
     .command('create [name]')
