@@ -117,8 +117,12 @@ if (!publishOk) {
     if (pub.err.includes('EOTP')) {
         console.error('\n  ✗ 需要 2FA 验证码（EOTP）');
         console.error('    原因：.npmrc 里的 token 没有开启 "Bypass 2FA"，且账号 2FA 为 auth-and-writes');
-        console.error('    解决：npm 网站 → Access Tokens → 新建 Granular Token，勾选 Bypass 2FA + Packages 读写');
-        console.error('    或：npm 网站 → 2FA 设置 → 改为 Authorization only');
+        console.error('    解决：npm 网站 → 2FA 设置 → 改为 Authorization only');
+    } else if (pub.err.includes('E_STAGE_REQUIRED')) {
+        console.error('\n  ✗ 该 token 只能发布到暂存区（E_STAGE_REQUIRED）');
+        console.error('    原因：带 Bypass 2FA 的 Granular Token 被 npm 限制为分阶段发布');
+        console.error('    解决：npm 网站 → 2FA 设置 → 改为 Authorization only，');
+        console.error('         再新建一个不带 Bypass 2FA 的 Granular Token（Packages 读写）');
     } else if (pub.err.includes('E403')) {
         console.error('\n  ✗ npm 认证失败：token 无效或无发布权限');
         console.error('    生成 token：https://www.npmjs.com/settings/lchao/tokens');
