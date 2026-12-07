@@ -2,20 +2,34 @@ import fs from 'fs';
 import path from 'path';
 import ora from 'ora';
 import inquirer from 'inquirer';
-import { execFileSync } from 'child_process';
+import { execFile } from 'child_process';
 
-function runGit(args, options = {}) {
-    return execFileSync('git', args, { encoding: 'utf-8', ...options });
+// 异步执行 git，避免阻塞事件循环导致 ora loading 动画卡住
+function execGit(args, options = {}) {
+    return new Promise((resolve, reject) => {
+        execFile('git', args, { encoding: 'utf-8', ...options }, (err, stdout, stderr) => {
+            if (err) {
+                err.stdout = stdout;
+                err.stderr = stderr;
+                reject(err);
+                return;
+            }
+            resolve((stdout || '').toString().trim());
+        });
+    });
 }
 
-function tryGit(args, options = {}) {
+function runGit(args, options = {}) {
+    return execGit(args, options);
+}
+
+async function tryGit(args, options = {}) {
     try {
-        const out = execFileSync('git', args, {
-            encoding: 'utf-8',
+        const stdout = await execGit(args, {
             stdio: ['ignore', 'pipe', 'pipe'],
             ...options
         });
-        return { ok: true, stdout: (out || '').toString().trim() };
+        return { ok: true, stdout };
     } catch (err) {
         return {
             ok: false,
@@ -26,13 +40,13 @@ function tryGit(args, options = {}) {
     }
 }
 
-function getCurrentBranch() {
-    const res = tryGit(['symbolic-ref', '--short', 'HEAD']);
+async function getCurrentBranch() {
+    const res = await tryGit(['symbolic-ref', '--short', 'HEAD']);
     return res.ok && res.stdout ? res.stdout : 'master';
 }
 
-function getRemoteDefaultBranch(fallback) {
-    const res = tryGit(['ls-remote', '--symref', 'origin', 'HEAD']);
+async function getRemoteDefaultBranch(fallback) {
+    const res = await tryGit(['ls-remote', '--symref', 'origin', 'HEAD']);
     if (res.ok) {
         const match = res.stdout.match(/^ref:\s+refs\/heads\/(\S+)\s+HEAD/m);
         if (match) return match[1];
@@ -76,14 +90,14 @@ export default async function bindGit(urlFromArgs) {
         const spinner = ora('正在检查 Git 仓库状态...').start();
 
         // 1. 确保当前目录是 Git 仓库
-        const insideRepo = tryGit(['rev-parse', '--is-inside-work-tree']);
+        const insideRepo = await tryGit(['rev-parse', '--is-inside-work-tree']);
         if (insideRepo.stdout !== 'true') {
             spinner.text = '正在初始化 Git 仓库...';
-            runGit(['init'], { stdio: 'ignore' });
+            await runGit(['init'], { stdio: 'ignore' });
         }
 
         // 2. 绑定 origin 地址（已存在时询问是否替换）
-        const origin = tryGit(['remote', 'get-url', 'origin']);
+        const origin = await tryGit(['remote', 'get-url', 'origin']);
         if (origin.ok && origin.stdout) {
             if (origin.stdout !== remoteUrl) {
                 spinner.stop();
@@ -100,15 +114,15 @@ export default async function bindGit(urlFromArgs) {
                     return;
                 }
                 spinner.start('正在更新远程仓库地址...');
-                runGit(['remote', 'set-url', 'origin', remoteUrl]);
+                await runGit(['remote', 'set-url', 'origin', remoteUrl]);
             }
         } else {
-            runGit(['remote', 'add', 'origin', remoteUrl]);
+            await runGit(['remote', 'add', 'origin', remoteUrl]);
         }
 
         // 3. 缺少提交身份时引导填写（只写入当前仓库）
-        const name = tryGit(['config', 'user.name']).stdout;
-        const email = tryGit(['config', 'user.email']).stdout;
+        const name = (await tryGit(['config', 'user.name'])).stdout;
+        const email = (await tryGit(['config', 'user.email'])).stdout;
         if (!name || !email) {
             spinner.stop();
             const questions = [];
@@ -129,8 +143,8 @@ export default async function bindGit(urlFromArgs) {
                 });
             }
             const answers = await inquirer.prompt(questions);
-            if (answers.name) runGit(['config', 'user.name', answers.name.trim()]);
-            if (answers.email) runGit(['config', 'user.email', answers.email.trim()]);
+            if (answers.name) await runGit(['config', 'user.name', answers.name.trim()]);
+            if (answers.email) await runGit(['config', 'user.email', answers.email.trim()]);
             spinner.start();
         }
 
@@ -156,17 +170,31 @@ export default async function bindGit(urlFromArgs) {
 
         // 5. 提交本地文件
         spinner.text = '正在提交本地文件...';
-        runGit(['add', '-A', '--', '.'], { stdio: 'ignore' });
-        let hasCommit = tryGit(['rev-parse', '--verify', 'HEAD']).ok;
-        const status = runGit(['status', '--porcelain']);
+        const added = await tryGit(['add', '-A', '--', '.']);
+        if (!added.ok) {
+            spinner.fail('暂存文件失败');
+            console.error(added.stderr || added.stdout || added.error.message);
+            process.exitCode = 1;
+            return;
+        }
+        let hasCommit = (await tryGit(['rev-parse', '--verify', 'HEAD'])).ok;
+        const status = await runGit(['status', '--porcelain']);
         if (status) {
-            runGit(['commit', '-m', 'chore: 初始化提交'], { stdio: 'ignore' });
+            // 捕获提交输出，钩子（lint-staged / commitlint）失败时能拿到真实原因
+            const committed = await tryGit(['commit', '-m', 'chore: 初始化提交']);
+            if (!committed.ok) {
+                spinner.fail('提交失败');
+                console.error(committed.stderr || committed.stdout || committed.error.message);
+                console.error('请修复上述问题后重试（如 lint / commitlint 钩子报错、Git 身份未配置等）。');
+                process.exitCode = 1;
+                return;
+            }
             hasCommit = true;
         }
 
         // 6. 检查远程仓库是否为空
         spinner.text = '正在连接远程仓库...';
-        const heads = tryGit(['ls-remote', '--heads', 'origin']);
+        const heads = await tryGit(['ls-remote', '--heads', 'origin']);
         if (!heads.ok) {
             spinner.fail('无法连接远程仓库');
             console.error(heads.stderr || heads.error.message);
@@ -189,25 +217,25 @@ export default async function bindGit(urlFromArgs) {
             return;
         }
 
-        let localBranch = getCurrentBranch();
+        let localBranch = await getCurrentBranch();
 
         if (remoteBranches.length > 0) {
             // 7. 远程已有内容：先拉取再合并，等价于 clone 后合并本地文件
             console.log('远程仓库已有内容，正在拉取...');
-            const fetched = tryGit(['fetch', 'origin'], { stdio: 'inherit' });
+            const fetched = await tryGit(['fetch', 'origin'], { stdio: 'inherit' });
             if (!fetched.ok) {
                 console.error('拉取远程仓库失败，请查看上方输出。');
                 process.exitCode = 1;
                 return;
             }
 
-            const defaultBranch = getRemoteDefaultBranch(
+            const defaultBranch = await getRemoteDefaultBranch(
                 remoteBranches.includes('main') ? 'main' : remoteBranches[0]
             );
 
             // 本地是全新分支时对齐远程默认分支，避免推上去多出一条分支
             if (!remoteBranches.includes(localBranch)) {
-                const renamed = tryGit(['branch', '-m', defaultBranch], { stdio: 'ignore' });
+                const renamed = await tryGit(['branch', '-m', defaultBranch], { stdio: 'ignore' });
                 if (renamed.ok) {
                     localBranch = defaultBranch;
                 }
@@ -215,7 +243,7 @@ export default async function bindGit(urlFromArgs) {
 
             const mergeBranch = remoteBranches.includes(localBranch) ? localBranch : defaultBranch;
             console.log(`正在合并 origin/${mergeBranch} 到 ${localBranch}...`);
-            const merged = tryGit(
+            const merged = await tryGit(
                 ['merge', '--allow-unrelated-histories', '--no-edit', `origin/${mergeBranch}`],
                 { stdio: 'inherit' }
             );
@@ -231,7 +259,7 @@ export default async function bindGit(urlFromArgs) {
 
         // 8. 推送并关联上游分支
         console.log(`正在推送分支 ${localBranch} 到远程仓库...`);
-        const pushed = tryGit(['push', '-u', 'origin', localBranch], { stdio: 'inherit' });
+        const pushed = await tryGit(['push', '-u', 'origin', localBranch], { stdio: 'inherit' });
         if (!pushed.ok) {
             console.error('推送失败，请检查远程仓库权限后重试。');
             process.exitCode = 1;

@@ -22,7 +22,7 @@ program
 
 program
     .command('create [name]')
-    .description('从线上仓库生成项目到当前目录或指定目录（不包含 .git）')
+    .description('从模板仓库或本地目录生成项目到当前目录或指定目录（不包含 .git）')
     .action(create);
 
 program
@@ -47,6 +47,9 @@ program
 program
     .command('gen-api')
     .alias('create-api')
+    .option('-u, --url <url>', 'OpenAPI / Apifox 文档地址，自动写入 createApi/index.json')
+    .option('-d, --dir <dir>', '指定项目目录，默认为当前目录')
+    .option('-f, --force', '请求地址与已有配置不一致时直接覆盖')
     .description('生成 API 请求结构和 TS 接口')
     .action(createApi);
 

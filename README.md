@@ -25,7 +25,7 @@ lchao gen-api         # 根据 OpenAPI 文档生成接口代码
 
 | 指令 | 别名 | 说明 |
 | --- | --- | --- |
-| `lchao create [name]` | - | 从线上仓库生成项目 |
+| `lchao create [name]` | - | 从模板仓库或本地目录生成项目 |
 | `lchao clean [--locks]` | `clear` | 清理依赖、构建产物和缓存 |
 | `lchao registry` | `set-npm` | 交互式切换 npm 镜像源 |
 | `lchao git-init [url]` | `bind-git` | 绑定远程仓库并提交推送 |
@@ -45,10 +45,11 @@ lchao gen-api         # 根据 OpenAPI 文档生成接口代码
 lchao create [name]
 ```
 
-从线上仓库拉取 `Vue`、`Nuxt3` 或 `UniApp` 模板到当前目录或指定目录，不包含 `.git`。
+从线上仓库或本地目录拉取 `Vue`、`Nuxt3`、`UniApp` 或 `Admin` 后台管理模板到当前目录或指定目录，不包含 `.git`。
 
 - 不填 `name` 时生成到当前目录，目录需为空。
-- 生成过程会先下载到临时目录，失败时自动清理，不会留下半个项目。
+- 生成过程会先下载/复制到临时目录，失败时自动清理，不会留下半个项目。
+- 所有模板均从线上仓库拉取，`Admin` 依次尝试 Gitee、GitHub；也支持传本地目录作为模板源，本地复制会自动跳过 `node_modules`、`dist` 等目录。
 
 ### 2. 清理项目缓存
 
@@ -84,12 +85,40 @@ lchao git-init [url]
 ### 5. 生成 API 请求代码
 
 ```bash
-lchao gen-api
+lchao gen-api --url http://127.0.0.1:4523/export/openapi/xxx
 ```
 
-读取 `createApi/index.json` 中配置的 `requestUrl`（支持 OpenAPI / Apifox 导出地址），自动识别 Vue3、Nuxt3、uni-app 项目，按接口分组生成请求函数和 TypeScript 接口。
+- `-u, --url`：OpenAPI / Apifox 导出地址，首次使用会自动写入 `createApi/index.json`，之后可省略
+- `-d, --dir`：指定项目目录，默认为当前目录
+- `-f, --force`：地址与已有配置不一致时直接覆盖（非交互环境必须加）
+
+自动识别 Vue3、Nuxt3、uni-app、Soybean Admin 项目，按接口分组生成请求函数和 TypeScript 接口。
+
+- Vue3 / uni-app：生成到 `src/api/list`（uni 无 `src` 时生成到 `api/list`）
+- Nuxt3：生成到 `api/modules`
+- Soybean Admin：生成到 `src/service/api`，使用 `request({ url, method, params, data })` 对象配置与 `fetchXxx` 命名；`index.ts` 为手写入口，生成后需手动补充导出
 
 重复执行时只会清理上一次自动生成的文件，手写代码不会被删除。
+
+#### 响应结构配置
+
+`createApi/index.json` 支持以下可选配置，用于适配不同后端的响应包装：
+
+```json
+{
+  "requestUrl": "http://127.0.0.1:4523/export/openapi/xxx",
+  "successCode": 200,
+  "codeFields": ["code", "status"],
+  "messageFields": ["message", "msg"],
+  "dataFields": ["data"]
+}
+```
+
+- `successCode`：后端约定的成功码（默认 `200`）
+- `codeFields` / `messageFields` / `dataFields`：状态码、消息、数据字段名，支持多个候选（不区分大小写）
+- 也可以写在 `response` 子节点下：`"response": { "codeFields": [...] }`
+
+生成器会按上述字段识别 `{ code, message, data }` 包装并解包；GET/DELETE 的 requestBody 会被忽略，multipart 生成 `FormData`，二进制响应生成 `Blob`，SSE 生成 `EventSource` 函数。
 
 ### 6. 释放被占用的端口
 

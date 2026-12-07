@@ -3,36 +3,36 @@ import os from 'os';
 import path from 'path';
 import ora from 'ora';
 import axios from 'axios';
+import inquirer from 'inquirer';
 
 // 自动生成文件的标记，清理旧文件时只删除带此标记的文件
 const GENERATED_MARKER = '自动生成于 lchao';
 
-export default async function createApi() {
-    const currentDir = process.cwd();
-    const createApiDir = path.join(currentDir, 'createApi');
-    const indexJsonPath = path.join(createApiDir, 'index.json');
+export default async function createApi(options = {}) {
+    const currentDir = resolveWorkDir(options.dir);
+    if (!currentDir) {
+        process.exitCode = 1;
+        return;
+    }
 
+    const indexJsonPath = path.join(currentDir, 'createApi', 'index.json');
     const projectType = detectProjectType(currentDir);
     const isTsSyntax = detectIsTs(currentDir);
+
+    let requestUrl;
+    try {
+        requestUrl = await resolveRequestUrl(indexJsonPath, options);
+    } catch (err) {
+        console.error('生成 API 请求文件夹失败');
+        console.error('错误详情:', err.message);
+        process.exitCode = 1;
+        return;
+    }
+    const responseConfig = loadGeneratorConfig(indexJsonPath);
 
     const spinner = ora(`正在生成 API 请求文件夹和文件（检测到 ${projectType.name}），请稍候...`).start();
 
     try {
-        fs.mkdirSync(createApiDir, { recursive: true });
-
-        let requestUrl;
-        if (fs.existsSync(indexJsonPath)) {
-            const indexJson = JSON.parse(fs.readFileSync(indexJsonPath, 'utf8'));
-            requestUrl = indexJson.requestUrl;
-            if (!requestUrl || requestUrl.trim() === '') {
-                throw new Error('请求地址为空，请先绑定请求地址');
-            }
-        } else {
-            const defaultIndexJson = { requestUrl: '' };
-            fs.writeFileSync(indexJsonPath, JSON.stringify(defaultIndexJson, null, 2));
-            throw new Error('请求地址为空，请先绑定请求地址');
-        }
-
         const response = await axios.get(requestUrl);
         const apiData = response.data;
         if (!apiData) {
@@ -41,17 +41,133 @@ export default async function createApi() {
             return;
         }
 
-        generateApiFiles(apiData, currentDir, projectType, isTsSyntax, requestUrl);
+        generateApiFiles(apiData, currentDir, projectType, isTsSyntax, requestUrl, responseConfig);
         spinner.succeed(`API 请求文件夹已生成 → ${projectType.apiDir}`);
     } catch (err) {
         spinner.fail('生成 API 请求文件夹失败');
         process.exitCode = 1;
         console.error('错误详情:', err.message);
         if (err.stack) console.error(err.stack);
-        if (err.message.includes('请求地址为空')) {
-            console.error('请在 createApi/index.json 文件中绑定 requestUrl。');
+    }
+}
+
+function resolveWorkDir(dir) {
+    const target = dir ? path.resolve(process.cwd(), dir) : process.cwd();
+    if (!fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
+        console.error(`项目目录不存在: ${target}`);
+        return null;
+    }
+    return target;
+}
+
+/**
+ * 解析请求地址：
+ * - --url 优先，并写入 createApi/index.json 供后续复用
+ * - 未传 --url 时读取已有配置
+ * - 地址不一致时默认询问，加 --force 直接覆盖（非交互环境必须加）
+ */
+async function resolveRequestUrl(indexJsonPath, options) {
+    const force = Boolean(options.force);
+    const url = typeof options.url === 'string' ? options.url.trim() : '';
+
+    fs.mkdirSync(path.dirname(indexJsonPath), { recursive: true });
+
+    let indexJson = {};
+    if (fs.existsSync(indexJsonPath)) {
+        try {
+            indexJson = JSON.parse(fs.readFileSync(indexJsonPath, 'utf8'));
+        } catch {
+            throw new Error(`配置文件解析失败，请检查 ${indexJsonPath}`);
+        }
+    } else {
+        fs.writeFileSync(indexJsonPath, `${JSON.stringify({ requestUrl: '' }, null, 2)}\n`);
+    }
+
+    const savedUrl = typeof indexJson.requestUrl === 'string' ? indexJson.requestUrl.trim() : '';
+
+    if (!url) {
+        if (!savedUrl) {
+            throw new Error(
+                '缺少请求地址：请使用 lchao gen-api --url <OpenAPI 地址>，或在 createApi/index.json 中配置 requestUrl'
+            );
+        }
+        return savedUrl;
+    }
+
+    if (!/^https?:\/\//i.test(url)) {
+        throw new Error('请求地址需以 http:// 或 https:// 开头');
+    }
+
+    if (savedUrl && savedUrl !== url && !force) {
+        if (!process.stdin.isTTY) {
+            throw new Error('请求地址与已有配置不一致，请加 --force 覆盖');
+        }
+        const { overwrite } = await inquirer.prompt([
+            {
+                type: 'confirm',
+                name: 'overwrite',
+                message: `当前请求地址为 ${savedUrl}，是否替换为 ${url}？`,
+                default: true
+            }
+        ]);
+        if (!overwrite) {
+            console.log('已保留原请求地址');
+            return savedUrl;
         }
     }
+
+    if (savedUrl !== url) {
+        fs.writeFileSync(
+            indexJsonPath,
+            `${JSON.stringify({ ...indexJson, requestUrl: url }, null, 2)}\n`
+        );
+        console.log(`已写入请求地址: ${url}`);
+    }
+    return url;
+}
+
+/**
+ * 读取响应结构配置（createApi/index.json），支持根节点或 response / api 子节点：
+ * {
+ *   "successCode": 200,
+ *   "codeFields": ["code", "status"],
+ *   "messageFields": ["message", "msg"],
+ *   "dataFields": ["data"]
+ * }
+ */
+function loadGeneratorConfig(indexJsonPath) {
+    const defaults = {
+        successCode: 200,
+        codeFields: ['code', 'status', 'errcode'],
+        messageFields: ['message', 'msg', 'errmsg'],
+        dataFields: ['data'],
+    };
+    let raw = {};
+    try {
+        raw = JSON.parse(fs.readFileSync(indexJsonPath, 'utf8'));
+    } catch {
+        return defaults;
+    }
+
+    const source = raw.response && typeof raw.response === 'object'
+        ? raw.response
+        : raw.api && typeof raw.api === 'object'
+            ? raw.api
+            : raw;
+
+    const toArray = (value, fallback) => {
+        if (Array.isArray(value) && value.length > 0) return value.map(String);
+        if (typeof value === 'string' && value.trim()) return [value.trim()];
+        return fallback;
+    };
+    const successCode = Number(source.successCode);
+
+    return {
+        successCode: Number.isFinite(successCode) ? successCode : defaults.successCode,
+        codeFields: toArray(source.codeFields ?? source.codeField, defaults.codeFields),
+        messageFields: toArray(source.messageFields ?? source.messageField, defaults.messageFields),
+        dataFields: toArray(source.dataFields ?? source.dataField, defaults.dataFields),
+    };
 }
 
 /* ============================================================
@@ -87,6 +203,26 @@ function detectProjectType(currentDir) {
             importRequest: `import requests from '../request'`,
             requestVar: 'requests', useSecondArgForGet: true, useSecondArgForPost: true,
             pathAlias: null, exportStyle: 'named', emitGeneric: true,
+            // request<T> 返回 IResponse<T>（{ code, data: T }），泛型直接使用 data 内层类型
+            unwrapResponse: true,
+        };
+    }
+    // Soybean Admin：src/service/api + createFlatRequest，调用方式为 request({ url, method, params, data })
+    if (fs.existsSync(path.join(currentDir, 'src', 'service', 'request', 'index.ts')) || has('@sa/axios')) {
+        return {
+            type: 'soybean', name: 'Soybean Admin',
+            apiDir: path.join(currentDir, 'src', 'service', 'api'),
+            importRequest: `import { request } from '@/service/request'`,
+            requestVar: 'request', useSecondArgForGet: false, useSecondArgForPost: true,
+            pathAlias: '@/', exportStyle: 'named', emitGeneric: true,
+            // 请求层已通过 transform 解包 { code, msg, data }，泛型直接使用 data 内层类型
+            unwrapResponse: true,
+            // 使用对象配置：request<T>({ url, method, params, data })
+            useObjectConfig: true,
+            // 统一 fetchXxx 命名，与模板手写接口保持一致
+            namePrefix: 'fetch',
+            // src/service/api/index.ts 是手写入口，跳过 barrel 自动生成
+            skipBarrel: true,
         };
     }
     if ((has('vue') && has('vite')) || fs.existsSync(path.join(currentDir, 'vite.config.js')) || fs.existsSync(path.join(currentDir, 'vite.config.ts'))) {
@@ -110,9 +246,16 @@ function detectProjectType(currentDir) {
 }
 
 function detectIsTs(currentDir) {
+    const hasTsConfig = fs.existsSync(path.join(currentDir, 'tsconfig.json'));
+    const hasJsConfig = fs.existsSync(path.join(currentDir, 'jsconfig.json'));
+
+    // 只有 jsconfig 没有 tsconfig：纯 JS 项目（如 vue3Template，使用 JSDoc 做类型检查）
+    // 需要优先判断，避免项目安装了 typescript 依赖后被误判为 TS 项目
+    if (hasJsConfig && !hasTsConfig) return false;
+
     if (fs.existsSync(path.join(currentDir, 'nuxt.config.ts'))) return true;
     if (fs.existsSync(path.join(currentDir, 'vite.config.ts'))) return true;
-    if (fs.existsSync(path.join(currentDir, 'tsconfig.json'))) return true;
+    if (hasTsConfig) return true;
 
     const pkgPath = path.join(currentDir, 'package.json');
     if (fs.existsSync(pkgPath)) {
@@ -131,7 +274,8 @@ function detectIsTs(currentDir) {
             if (['node_modules', '.git', '.nuxt', 'dist', '.output', 'createApi'].includes(e.name)) continue;
             const full = path.join(dir, e.name);
             if (e.isDirectory()) { if (check(full, depth + 1)) return true; }
-            else if (e.name.endsWith('.ts')) return true;
+            // 忽略 .d.ts，避免纯 JS 项目被类型声明文件误判为 TS
+            else if (e.name.endsWith('.ts') && !e.name.endsWith('.d.ts')) return true;
         }
         return false;
     }
@@ -150,6 +294,9 @@ function detectIsTs(currentDir) {
 function createRefResolver(apiData, options = {}) {
     const schemas = apiData.components?.schemas || {};
     const indentSize = options.indent || 2;
+    const responseConfig = options.responseConfig || {};
+    const codeFields = new Set((responseConfig.codeFields || ['code', 'status', 'errcode']).map(f => String(f).toLowerCase()));
+    const dataFields = new Set((responseConfig.dataFields || ['data']).map(f => String(f).toLowerCase()));
 
     /** 把 OpenAPI schema 类型转成 TS 类型字符串（inline 用） */
     function toTsType(schema, depth = 0, seen = new Set()) {
@@ -281,21 +428,20 @@ function createRefResolver(apiData, options = {}) {
         return result;
     }
 
-    /** 检测 schema 是否是 ApiResponse 包装结构 { code, message, data } */
+    /** 检测 schema 是否是 ApiResponse 包装结构（字段名可配置，message 非必需） */
     function isApiResponseWrap(schema) {
         if (!schema || schema.type !== 'object' || !schema.properties) return false;
         const keys = Object.keys(schema.properties);
-        const hasCode = keys.some(k => /^(code|status|errcode)$/i.test(k));
-        const hasMsg = keys.some(k => /^(message|msg|errmsg)$/i.test(k));
-        const hasData = keys.some(k => /^data$/i.test(k));
-        return hasCode && hasMsg && hasData;
+        const hasCode = keys.some(k => codeFields.has(k.toLowerCase()));
+        const hasData = keys.some(k => dataFields.has(k.toLowerCase()));
+        return hasCode && hasData;
     }
 
     /** 从 ApiResponse 包装结构里提取 data 字段的 schema */
     function unwrapApiResponse(schema) {
         if (!schema?.properties) return null;
         for (const k in schema.properties) {
-            if (/^data$/i.test(k)) return schema.properties[k];
+            if (dataFields.has(k.toLowerCase())) return schema.properties[k];
         }
         return null;
     }
@@ -323,14 +469,14 @@ function createRefResolver(apiData, options = {}) {
  * - 生成文件全部 writeFileSync，不清理 createApi 目录和 request.ts
  * ============================================================ */
 
-function generateApiFiles(apiData, currentDir, projectType, isTsSyntax, apiUrl) {
+function generateApiFiles(apiData, currentDir, projectType, isTsSyntax, apiUrl, responseConfig = {}) {
     const apiDir = projectType.apiDir;
     if (!fs.existsSync(apiDir)) {
         fs.mkdirSync(apiDir, { recursive: true });
     }
 
     const httpMethods = new Set(['get', 'post', 'put', 'delete', 'patch']);
-    const resolver = createRefResolver(apiData);
+    const resolver = createRefResolver(apiData, { responseConfig });
     const folderMap = loadApifoxFolderMap(apiData, apiUrl);
 
     // 按分组聚合 endpoint（跳过 deprecated）
@@ -359,10 +505,14 @@ function generateApiFiles(apiData, currentDir, projectType, isTsSyntax, apiUrl) 
     const globalParams = [];
     const emittedGlobalInline = new Set();
     const emittedGlobalParams = new Set();
+    // 是否有接口需要 ApiResponse 包装（Nuxt 请求层已解包，不需要）
+    let needsApiResponse = false;
     // 所有将被写入的目标文件绝对路径（用于清理旧文件）
     const generatedFilePaths = new Set();
     // 记录模块文件名（用于 barrel）
     const moduleNames = [];
+    // 需要在生成结束后提示手动处理的接口
+    const allWarnings = [];
 
     const usedFilePaths = new Set();
 
@@ -382,7 +532,8 @@ function generateApiFiles(apiData, currentDir, projectType, isTsSyntax, apiUrl) 
         }
         usedFilePaths.add(filePath);
         generatedFilePaths.add(filePath);
-        moduleNames.push(`${uniqueBase}.${ext}`);
+        // 子目录模块的 barrel 路径需要带上目录，否则导出路径错误
+        moduleNames.push([...layout.dirs, `${uniqueBase}.${ext}`].join('/'));
 
         // 计算 request import
         let requestImport;
@@ -405,7 +556,11 @@ function generateApiFiles(apiData, currentDir, projectType, isTsSyntax, apiUrl) 
 
         for (const ep of endpoints) {
             const result = buildEndpointCode(ep, { projectType, resolver, isTsSyntax });
-            if (result.usesApiResponseWrap) fileUsesApiResponse = true;
+            if (result.warnings?.length) allWarnings.push(...result.warnings);
+            if (result.usesApiResponseWrap) {
+                fileUsesApiResponse = true;
+                needsApiResponse = true;
+            }
 
             // 函数名去重（加 method 后缀）
             let funcCode = result.funcCode;
@@ -464,10 +619,13 @@ function generateApiFiles(apiData, currentDir, projectType, isTsSyntax, apiUrl) 
 
         // 收集 types import 的名字
         let typesImport = '';
-        if (isTsSyntax && (fileUsesApiResponse || endpointRefs.size > 0 || fileInlineResponses.length > 0 || fileParams.length > 0)) {
+        if (isTsSyntax) {
             const usedTopLevel = [...endpointRefs].map(r => resolver.toTsTypeName(r));
             const allUsed = [...new Set([...(fileUsesApiResponse ? ['ApiResponse'] : []), ...usedTopLevel])];
-            typesImport = `import type { ${allUsed.join(', ')} } from '${typesRel}'`;
+            // 没有任何跨文件类型时不生成空的 import type { }
+            if (allUsed.length > 0) {
+                typesImport = `import type { ${allUsed.join(', ')} } from '${typesRel}'`;
+            }
         }
 
         // 组装文件：所有 import 顶置 → 文件头注释 → Params/Res interface → 函数体
@@ -478,10 +636,13 @@ function generateApiFiles(apiData, currentDir, projectType, isTsSyntax, apiUrl) 
 
         let fileContent = '';
 
-        // 所有 import 顶置
-        fileContent += requestImport + '\n';
+        // 所有 import 顶置（纯 SSE 文件不会用到请求实例，跳过避免未使用 import）
+        const needsRequest = funcCodes.some((code) =>
+            new RegExp(`\\b${projectType.requestVar}\\s*[.(<]`).test(code)
+        );
+        if (needsRequest) fileContent += requestImport + '\n';
         if (typesImport) fileContent += typesImport + '\n';
-        fileContent += '\n';
+        if (needsRequest || typesImport) fileContent += '\n';
 
         // 文件头注释
         fileContent += fileComment + '\n';
@@ -507,13 +668,19 @@ function generateApiFiles(apiData, currentDir, projectType, isTsSyntax, apiUrl) 
 
         const typeBlocks = [];
 
-        // 1. 注入全局 ApiResponse 泛型包装
-        typeBlocks.push(`/** 统一响应包装（后端通常返回 { code, message, data }） */
+        // 1. 按需注入 ApiResponse 泛型包装（字段名与成功码来自 createApi/index.json）
+        if (needsApiResponse) {
+            const codeField = responseConfig.codeFields?.[0] || 'code';
+            const messageField = responseConfig.messageFields?.[0] || 'message';
+            const dataField = responseConfig.dataFields?.[0] || 'data';
+            const successCode = responseConfig.successCode ?? 200;
+            typeBlocks.push(`/** 统一响应包装（后端约定成功码 ${successCode}） */
 export interface ApiResponse<T = unknown> {
-  code: number
-  message?: string
-  data: T
+  ${codeField}: number
+  ${messageField}?: string
+  ${dataField}: T
 }`);
+        }
 
         // 2. 所有被引用的顶层 components.schemas
         const refDefs = [...globalEndpointRefs]
@@ -539,27 +706,51 @@ ${typeBlocks.join('\n\n')}
     }
 
     // ====== 写 barrel index.ts ======
-    if (moduleNames.length > 0) {
+    if (moduleNames.length > 0 && projectType.skipBarrel) {
         const barrelPath = path.join(apiDir, isTsSyntax ? 'index.ts' : 'index.js');
-        generatedFilePaths.add(barrelPath);
+        console.log(
+            `\n提示：${projectType.name} 使用手写入口 ${barrelPath}，已跳过 barrel 自动生成，请手动补充导出。`
+        );
+    }
 
-        let barrelContent = `/**
- * API 统一入口 barrel（自动生成）
+    if (moduleNames.length > 0 && !projectType.skipBarrel) {
+        const barrelPath = path.join(apiDir, isTsSyntax ? 'index.ts' : 'index.js');
+        // 只覆盖自动生成的 barrel；用户手写的 index.ts 保持原样
+        const barrelIsGenerated = !fs.existsSync(barrelPath)
+            || isGeneratedFile(barrelPath)
+            || fs.readFileSync(barrelPath, 'utf8').includes('API 统一入口 barrel');
+
+        if (!barrelIsGenerated) {
+            console.warn(`检测到手写文件 ${barrelPath}，已跳过自动生成 barrel，请自行维护导出。`);
+        } else {
+            generatedFilePaths.add(barrelPath);
+
+            let barrelContent = `/**
+ * API 统一入口 barrel
+ * ${GENERATED_MARKER} gen-api  |  ${new Date().toISOString().slice(0, 19).replace('T', ' ')}
  * 可以直接 import * from './api/modules'
  */
 
 ${moduleNames
-    .filter(n => !n.startsWith('index.'))
+    .filter(n => !/(^|\/)index\.(ts|js)$/.test(n))
     .map(n => `export * from './${n.replace(/\.(ts|js)$/, '')}'`)
     .join('\n')}
 `;
-        if (isTsSyntax) barrelContent += `
+            if (isTsSyntax) barrelContent += `
 export * from './types'`;
-        fs.writeFileSync(barrelPath, barrelContent);
+            fs.writeFileSync(barrelPath, barrelContent);
+        }
     }
 
     // ====== 清理旧文件（apiDir 下不再生成的 .ts/.js 文件） ======
     cleanupOldFiles(apiDir, generatedFilePaths);
+
+    if (allWarnings.length > 0) {
+        console.warn('\n以下接口需要手动确认：');
+        for (const warning of [...new Set(allWarnings)]) {
+            console.warn(`  - ${warning}`);
+        }
+    }
 }
 
 /** 判断文件是否为 lchao 自动生成：只读取文件开头，检查生成标记 */
@@ -614,6 +805,34 @@ function cleanupOldFiles(apiDir, keepPaths) {
  * - any → unknown + TODO
  * ============================================================ */
 
+/**
+ * 递归收集「已解析 schema」中的 __refName 引用
+ *
+ * resolver.resolve 会展开 $ref 并丢弃 $ref 字段，只保留 __refName 标记，
+ * 因此需要单独递归，避免 types.ts 漏生成嵌套类型。
+ */
+function collectResolvedRefNames(schema, resolver, result = new Set(), visited = new Set()) {
+    if (!schema || typeof schema !== 'object') return result;
+
+    if (schema.__refName && !visited.has(schema.__refName)) {
+        visited.add(schema.__refName);
+        resolver.collectRefNames({ $ref: `#/components/schemas/${schema.__refName}` }, result);
+    }
+    if (schema.properties) {
+        for (const k in schema.properties) {
+            collectResolvedRefNames(schema.properties[k], resolver, result, visited);
+        }
+    }
+    if (schema.items) collectResolvedRefNames(schema.items, resolver, result, visited);
+    for (const key of ['allOf', 'oneOf', 'anyOf']) {
+        if (Array.isArray(schema[key])) {
+            for (const sub of schema[key]) collectResolvedRefNames(sub, resolver, result, visited);
+        }
+    }
+
+    return result;
+}
+
 function buildEndpointCode({ apiPath, method, item }, opts) {
     const { projectType, resolver, isTsSyntax } = opts;
     const requestVar = projectType.requestVar;
@@ -628,6 +847,14 @@ function buildEndpointCode({ apiPath, method, item }, opts) {
     } else {
         funcName = guessVerbFromSummary(item.summary, item.description)
             || formatString(apiPath) + method.charAt(0).toUpperCase() + method.slice(1).toLowerCase();
+    }
+
+    // 项目要求的统一函数名前缀（如 Soybean 的 fetch）
+    if (projectType.namePrefix) {
+        const prefix = projectType.namePrefix;
+        if (!funcName.toLowerCase().startsWith(prefix.toLowerCase())) {
+            funcName = prefix + funcName.charAt(0).toUpperCase() + funcName.slice(1);
+        }
     }
 
     // ----- 2. 路径变量 -----
@@ -651,31 +878,74 @@ function buildEndpointCode({ apiPath, method, item }, opts) {
         }));
 
     // ----- 4. body 字段 -----
-    const requestBodySchema = extractRequestBodySchema(item);
-    const bodyFields = requestBodySchema ? collectBodyFields(requestBodySchema, resolver) : [];
-    for (const f of bodyFields) f.source = 'body';
+    const bodyInfo = extractRequestBody(item);
+    let bodyFields = [];
+    let isMultipart = false;
+    const warnings = [];
 
-    // ----- 5. response 类型 -----
-    const responseSchema = item.responses?.['200']?.content?.['application/json']?.schema
-        || item.responses?.['default']?.content?.['application/json']?.schema;
+    if (bodyInfo) {
+        if (methodUpper === 'get' || methodUpper === 'delete') {
+            // GET/DELETE 不发送 body，避免请求体字段被错误拼进 query
+            warnings.push(`${method.toUpperCase()} ${apiPath} 声明了 requestBody，已忽略（GET/DELETE 不发送 body）`);
+        } else if (bodyInfo.contentType === 'multipart' && projectType.type === 'uni') {
+            warnings.push(`${method.toUpperCase()} ${apiPath} 为 multipart 上传，uni-app 请改用 uni.uploadFile`);
+            bodyFields = collectBodyFields(bodyInfo.schema, resolver, false);
+            for (const f of bodyFields) f.source = 'body';
+        } else {
+            isMultipart = bodyInfo.contentType === 'multipart';
+            bodyFields = collectBodyFields(bodyInfo.schema, resolver, isMultipart);
+            for (const f of bodyFields) f.source = 'body';
+        }
+    }
+
+    // ----- 5. response 类型（支持任意 2xx、Blob、SSE） -----
+    const responseInfo = getResponseInfo(item);
+    const responseSchema = responseInfo.schema;
+    const isBlob = responseInfo.isBlob && projectType.type !== 'uni';
+    const useEventSource = responseInfo.isSse && methodUpper === 'get' && projectType.type !== 'uni';
+
+    if (responseInfo.isBlob && projectType.type === 'uni') {
+        warnings.push(`${method.toUpperCase()} ${apiPath} 为文件下载接口，小程序端请改用 uni.downloadFile`);
+    }
+    if (responseInfo.isSse && projectType.type === 'uni') {
+        warnings.push(`${method.toUpperCase()} ${apiPath} 为 SSE 接口，小程序端请改用 uni.connectSocket`);
+    } else if (responseInfo.isSse && methodUpper !== 'get') {
+        warnings.push(`${method.toUpperCase()} ${apiPath} 为 SSE 接口，仅支持生成 GET EventSource，请手动实现`);
+    }
+    if (responseInfo.isBlob && !['nuxt', 'vue3', 'uni'].includes(projectType.type)) {
+        warnings.push(`${method.toUpperCase()} ${apiPath} 为文件下载接口，请确认请求层已配置 responseType: blob`);
+    }
 
     let responseType = 'unknown';
     let responseInterface = null; // inline response { name, definition }
     let usesApiResponseWrap = false;
 
-    if (responseSchema) {
-        // 判断是否是 ApiResponse 包装结构
+    if (isBlob) {
+        responseType = 'Blob';
+    } else if (responseSchema) {
+        // 判断是否是 ApiResponse 包装结构；$ref 指向的包装类型需要先解析
         let schemaForType = responseSchema;
-        if (resolver.isApiResponseWrap(responseSchema)) {
-            schemaForType = resolver.unwrapApiResponse(responseSchema) || responseSchema;
+        const resolvedResponse = responseSchema.$ref ? resolver.resolve(responseSchema) : responseSchema;
+
+        if (resolver.isApiResponseWrap(resolvedResponse)) {
+            schemaForType = resolver.unwrapApiResponse(resolvedResponse) || responseSchema;
             // 请求层已自动解包时，泛型直接取 data 内层类型，不再包 ApiResponse<T>
-            usesApiResponseWrap = !projectType.unwrapResponse;
+            // 只有会输出泛型标注的项目才需要包装类型，避免生成未使用的 import
+            usesApiResponseWrap = !projectType.unwrapResponse && isTsSyntax && projectType.emitGeneric;
         }
+
+        // 收集响应里引用到的 schema（含内联对象/数组内的 $ref），否则 types.ts 会漏定义
+        resolver.collectRefNames(schemaForType, responseRefs);
+        // 解析后的对象不再带 $ref，需要按 __refName 递归补收集
+        collectResolvedRefNames(schemaForType, resolver, responseRefs);
 
         if (schemaForType.$ref) {
             const refName = schemaForType.$ref.split('/').pop();
             responseType = resolver.toTsTypeName(refName);
             resolver.collectRefNames(schemaForType, responseRefs);
+            if (usesApiResponseWrap) responseType = `ApiResponse<${responseType}>`;
+        } else if (schemaForType.__refName) {
+            responseType = resolver.toTsTypeName(schemaForType.__refName);
             if (usesApiResponseWrap) responseType = `ApiResponse<${responseType}>`;
         } else if (schemaForType.type === 'object' && schemaForType.properties && Object.keys(schemaForType.properties).length > 0) {
             // inline object schema
@@ -746,23 +1016,99 @@ function buildEndpointCode({ apiPath, method, item }, opts) {
 
     // ----- 9. 组装请求调用 -----
     let callArgs;
+    let funcCode;
+    let bodyPrefix = '';
+    const generic = isTsSyntax && projectType.emitGeneric ? `<${responseType}>` : '';
+    const dataExpr = isTsSyntax ? 'data as any' : 'data';
+
+    if (useEventSource) {
+        // SSE：浏览器 EventSource 仅支持 GET，鉴权/跨域场景需手动改写
+        const queryLine = hasData ? `  const query = new URLSearchParams(${dataExpr}).toString()\n` : '';
+        const eventUrl = hasData
+            ? '`' + pathTemplate + '${query ? `?${query}` : \'\'}' + '`'
+            : '`' + pathTemplate + '`';
+        funcCode = `${comment}
+export const ${funcName} = (${paramsStr}) => {
+${queryLine}  return new EventSource(${eventUrl})
+}`;
+        return { funcCode, paramsInterface, responseInterface, responseRefs, usesApiResponseWrap, warnings };
+    }
+
+    // 对象配置风格：request<T>({ url, method, params, data })
+    if (projectType.useObjectConfig) {
+        const queryNames = queryParams.map(p => p.name);
+        const bodyNames = bodyFields.map(f => f.name);
+        const configLines = [`    url: \`${pathTemplate}\``, `    method: '${methodUpper}'`];
+
+        if (isMultipart) {
+            const appendLines = bodyNames
+                .map(n => `    if (data.${n} !== undefined && data.${n} !== null) formData.append('${n}', data.${n} as any)`)
+                .join('\n');
+            bodyPrefix = `  const formData = new FormData()\n${appendLines}\n`;
+            configLines.push('    data: formData');
+        } else if (methodUpper === 'get' || methodUpper === 'delete') {
+            if (hasData) configLines.push('    params: data');
+        } else {
+            if (queryNames.length) {
+                const paramsExpr = queryNames.length === nonPathFields.length
+                    ? 'data'
+                    : `{ ${queryNames.map(n => `${n}: data.${n}`).join(', ')} }`;
+                configLines.push(`    params: ${paramsExpr}`);
+            }
+            if (bodyNames.length) {
+                const bodyExpr = bodyNames.length === nonPathFields.length
+                    ? 'data'
+                    : `{ ${bodyNames.map(n => `${n}: data.${n}`).join(', ')} }`;
+                configLines.push(`    data: ${bodyExpr}`);
+            }
+        }
+
+        if (isBlob) configLines.push(`    responseType: 'blob'`);
+
+        funcCode = `${comment}
+export const ${funcName} = (${paramsStr}) => {
+${bodyPrefix}  return ${requestVar}<${responseType}>({
+${configLines.join(',\n')}
+  })
+}`;
+
+        return { funcCode, paramsInterface, responseInterface, responseRefs, usesApiResponseWrap, warnings };
+    }
+
     if (methodUpper === 'get' || methodUpper === 'delete') {
-        if (hasData) {
+        if (isBlob && projectType.type === 'vue3') {
+            callArgs = hasData
+                ? `\`${pathTemplate}\`, { params: data, responseType: 'blob' }`
+                : `\`${pathTemplate}\`, { responseType: 'blob' }`;
+        } else if (isBlob && projectType.type === 'nuxt') {
+            callArgs = hasData
+                ? `\`${pathTemplate}\`, data, { responseType: 'blob' }`
+                : `\`${pathTemplate}\`, undefined, { responseType: 'blob' }`;
+        } else if (hasData) {
             if (projectType.useSecondArgForGet) {
                 callArgs = `\`${pathTemplate}\`, data`;
             } else {
-                callArgs = `\`${pathTemplate}?\${new URLSearchParams(data)}\``;
+                callArgs = `\`${pathTemplate}?\${new URLSearchParams(${dataExpr})}\``;
             }
         } else {
             callArgs = `\`${pathTemplate}\``;
         }
+    } else if (isMultipart) {
+        bodyPrefix = isTsSyntax
+            ? '  const formData = new FormData()\n  Object.entries(data as Record<string, unknown>).forEach(([key, value]) => {\n    if (value !== undefined && value !== null) formData.append(key, value as any)\n  })\n'
+            : '  const formData = new FormData()\n  Object.entries(data).forEach(([key, value]) => {\n    if (value !== undefined && value !== null) formData.append(key, value)\n  })\n';
+        callArgs = `\`${pathTemplate}\`, formData`;
     } else {
         callArgs = hasData ? `\`${pathTemplate}\`, data` : `\`${pathTemplate}\``;
     }
 
     // ----- 10. 函数体 -----
-    let funcCode;
-    if (isTsSyntax && projectType.emitGeneric) {
+    if (isMultipart) {
+        funcCode = `${comment}
+export const ${funcName} = (${paramsStr}) => {
+${bodyPrefix}  return ${requestVar}.${methodUpper}${generic}(${callArgs})
+}`;
+    } else if (isTsSyntax && projectType.emitGeneric) {
         funcCode = `${comment}
 export const ${funcName} = (${paramsStr}) => ${requestVar}.${methodUpper}<${responseType}>(${callArgs})`;
     } else {
@@ -770,7 +1116,7 @@ export const ${funcName} = (${paramsStr}) => ${requestVar}.${methodUpper}<${resp
 export const ${funcName} = (${paramsStr}) => ${requestVar}.${methodUpper}(${callArgs})`;
     }
 
-    return { funcCode, paramsInterface, responseInterface, responseRefs, usesApiResponseWrap };
+    return { funcCode, paramsInterface, responseInterface, responseRefs, usesApiResponseWrap, warnings };
 }
 
 /* ============================================================
@@ -828,27 +1174,98 @@ function guessVerbFromSummary(summary, description) {
     return null;
 }
 
-function extractRequestBodySchema(item) {
+function extractRequestBody(item) {
     const rb = item.requestBody;
     if (!rb || typeof rb !== 'object') return null;
     const content = rb.content;
-    if (!content) return null;
-    const preferred = content['application/json']
-        || content['multipart/form-data']
-        || content['application/x-www-form-urlencoded'];
-    return preferred?.schema || null;
+    if (!content || typeof content !== 'object') return null;
+    const types = Object.keys(content);
+    if (types.length === 0) return null;
+
+    const pick = (type) => content[type]?.schema || null;
+    if (content['multipart/form-data']) {
+        return { schema: pick('multipart/form-data'), contentType: 'multipart' };
+    }
+    if (content['application/json'] || content['*/*']) {
+        return { schema: pick('application/json') || pick('*/*'), contentType: 'json' };
+    }
+    if (content['application/x-www-form-urlencoded']) {
+        return { schema: pick('application/x-www-form-urlencoded'), contentType: 'form' };
+    }
+    const first = types[0];
+    return { schema: pick(first), contentType: first.includes('json') ? 'json' : 'binary' };
 }
 
-function collectBodyFields(schema, resolver) {
+/**
+ * 从 responses 中挑选成功响应：
+ * - 优先 200，其次其它 2xx（201/202/204 等）
+ * - 204 或无 content 视为无响应体
+ * - 没有 2xx 时回退 default
+ */
+function getResponseInfo(item) {
+    const responses = item?.responses;
+    if (!responses || typeof responses !== 'object') {
+        return { status: null, contentType: null, schema: null, isBlob: false, isSse: false };
+    }
+    const okStatuses = Object.keys(responses)
+        .filter((key) => /^2\d\d$/.test(key))
+        .sort((a, b) => Number(a) - Number(b));
+    const ordered = okStatuses.includes('200')
+        ? ['200', ...okStatuses.filter((key) => key !== '200')]
+        : okStatuses;
+
+    let picked = null;
+    for (const status of ordered) {
+        const content = responses[status]?.content;
+        if (!content || typeof content !== 'object') continue;
+        const contentType = Object.keys(content)[0];
+        if (!contentType) continue;
+        picked = { status, contentType, schema: content[contentType]?.schema || null };
+        break;
+    }
+    if (!picked && responses.default?.content) {
+        const content = responses.default.content;
+        const contentType = Object.keys(content)[0];
+        if (contentType) {
+            picked = { status: 'default', contentType, schema: content[contentType]?.schema || null };
+        }
+    }
+    if (!picked) {
+        return {
+            status: ordered[ordered.length - 1] || null,
+            contentType: null,
+            schema: null,
+            isBlob: false,
+            isSse: false,
+        };
+    }
+
+    const type = picked.contentType.toLowerCase();
+    const isSse = type.includes('text/event-stream');
+    const isBlob = !isSse && (
+        type.includes('octet-stream')
+        || type.includes('application/pdf')
+        || type.includes('application/zip')
+        || type.startsWith('image/')
+        || type.startsWith('audio/')
+        || type.startsWith('video/')
+        || picked.schema?.format === 'binary'
+    );
+    return { ...picked, isBlob, isSse };
+}
+
+function collectBodyFields(schema, resolver, binaryAsFile = false) {
     if (!schema || typeof schema !== 'object') return [];
     const resolved = schema.$ref ? resolver.resolve(schema) : schema;
     if (!resolved.properties) return [];
     const required = Array.isArray(resolved.required) ? resolved.required : [];
     const fields = [];
     for (const key in resolved.properties) {
+        const propSchema = resolved.properties[key];
+        const isBinary = propSchema?.format === 'binary';
         fields.push({
             name: key,
-            type: resolver.toTsType(resolved.properties[key]),
+            type: binaryAsFile && isBinary ? 'File' : resolver.toTsType(propSchema),
             required: required.includes(key),
         });
     }
